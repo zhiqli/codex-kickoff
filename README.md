@@ -1,5 +1,7 @@
 # Codex Kickoff
 
+[English](README.md) | [简体中文](README.zh-CN.md)
+
 Codex Kickoff is an unofficial native macOS menu bar utility that monitors the usage windows available to your Codex account and automatically starts each refreshed window with a minimal request.
 
 ## Features

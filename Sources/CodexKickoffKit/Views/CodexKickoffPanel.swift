@@ -1,5 +1,6 @@
 import SwiftUI
 
+@MainActor
 public struct CodexKickoffPanel: View {
     @Bindable private var model: CodexKickoffModel
     private let onCheck: @MainActor () -> Void

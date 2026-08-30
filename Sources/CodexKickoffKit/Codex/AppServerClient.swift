@@ -23,7 +23,7 @@ public actor AppServerClient {
     private var input: FileHandle?
     private var readerTask: Task<Void, Never>?
     private var nextRequestId = 1
-    private var pending: [Int: CheckedContinuation<Data, Error>] = [:]
+    private let pending = PendingRequests()
     private var notificationHandler: NotificationHandler?
 
     public init() {}
@@ -100,7 +100,7 @@ public actor AppServerClient {
 
     private func receive(_ data: Data) {
         guard let envelope = try? JSONDecoder().decode(IncomingEnvelope.self, from: data) else { return }
-        if let id = envelope.id, let continuation = pending.removeValue(forKey: id) {
+        if let id = envelope.id, let continuation = pending.remove(id: id) {
             continuation.resume(returning: data)
             return
         }
@@ -119,12 +119,12 @@ public actor AppServerClient {
     }
 
     private func awaitResponse(id: Int, payload: Data) async throws -> Data {
-        try await withCheckedThrowingContinuation { continuation in
-            pending[id] = continuation
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
+            pending.insert(continuation, id: id)
             do {
                 try writeLine(payload)
             } catch {
-                pending.removeValue(forKey: id)?.resume(throwing: error)
+                pending.remove(id: id)?.resume(throwing: error)
             }
         }
     }
@@ -149,9 +149,33 @@ public actor AppServerClient {
     }
 
     private func failPending(with error: Error) {
-        let continuations = pending.values
-        pending.removeAll()
+        let continuations = pending.removeAll()
         continuations.forEach { $0.resume(throwing: error) }
+    }
+}
+
+private final class PendingRequests: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuations: [Int: CheckedContinuation<Data, Error>] = [:]
+
+    func insert(_ continuation: CheckedContinuation<Data, Error>, id: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        continuations[id] = continuation
+    }
+
+    func remove(id: Int) -> CheckedContinuation<Data, Error>? {
+        lock.lock()
+        defer { lock.unlock() }
+        return continuations.removeValue(forKey: id)
+    }
+
+    func removeAll() -> [CheckedContinuation<Data, Error>] {
+        lock.lock()
+        defer { lock.unlock() }
+        let pending = Array(continuations.values)
+        continuations.removeAll()
+        return pending
     }
 }
 

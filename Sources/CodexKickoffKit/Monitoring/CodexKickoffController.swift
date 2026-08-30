@@ -15,13 +15,14 @@ public final class CodexKickoffController {
         model: CodexKickoffModel,
         client: AppServerClient = AppServerClient(),
         executor: HelloExecutor = HelloExecutor(),
-        store: HelloStateStore = HelloStateStore()
+        store: HelloStateStore? = nil
     ) {
+        let resolvedStore = store ?? HelloStateStore()
         self.model = model
         self.client = client
         self.executor = executor
-        self.store = store
-        self.state = store.load()
+        self.store = resolvedStore
+        self.state = resolvedStore.load()
     }
 
     /// Starts account monitoring, notification handling, and scheduled refreshes.

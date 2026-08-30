@@ -12,6 +12,7 @@ dmg_path="$dist_root/Codex-Kickoff-0.4.2-arm64.dmg"
 stage_root="$(mktemp -d /tmp/codex-kickoff-release.XXXXXX)"
 
 cd "$project_root"
+mkdir -p "$dist_root"
 swift build -c release --product CodexKickoff
 zsh "$project_root/scripts/build-icon.sh"
 
