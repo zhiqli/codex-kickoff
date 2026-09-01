@@ -1,44 +1,43 @@
 import Foundation
-import Testing
+import XCTest
 @testable import CodexKickoffKit
 
-@MainActor
-struct CodexKickoffModelTests {
-    @Test
-    func quotaClampsUsedPercentage() {
+final class CodexKickoffModelTests: XCTestCase {
+    @MainActor
+    func testQuotaClampsUsedPercentage() {
         let now = Date(timeIntervalSince1970: 1_000)
         let high = QuotaWindow(id: "high", title: "High", usedPercent: 130, resetsAt: now, windowDurationMinutes: 300)
         let low = QuotaWindow(id: "low", title: "Low", usedPercent: -8, resetsAt: now, windowDurationMinutes: 300)
 
-        #expect(high.usedPercent == 100)
-        #expect(low.usedPercent == 0)
+        XCTAssertEqual(high.usedPercent, 100)
+        XCTAssertEqual(low.usedPercent, 0)
     }
 
-    @Test
-    func checkingNowUpdatesTimestampAndHistory() {
+    @MainActor
+    func testCheckingNowUpdatesTimestampAndHistory() {
         let model = CodexKickoffModel.preview(referenceDate: Date(timeIntervalSince1970: 1_000))
         let checkedAt = Date(timeIntervalSince1970: 2_000)
 
         model.checkNow(at: checkedAt)
 
-        #expect(model.lastCheckedAt == checkedAt)
-        #expect(model.activities.first?.kind == .check)
-        #expect(model.activities.first?.occurredAt == checkedAt)
+        XCTAssertEqual(model.lastCheckedAt, checkedAt)
+        XCTAssertEqual(model.activities.first?.kind, .check)
+        XCTAssertEqual(model.activities.first?.occurredAt, checkedAt)
     }
 
-    @Test
-    func sendingHelloRecordsSuccess() {
+    @MainActor
+    func testSendingHelloRecordsSuccess() {
         let model = CodexKickoffModel.preview(referenceDate: Date(timeIntervalSince1970: 1_000))
         let sentAt = Date(timeIntervalSince1970: 2_000)
 
         model.sendHello(at: sentAt)
 
-        #expect(model.lastHelloAt == sentAt)
-        #expect(model.activities.first?.kind == .hello)
+        XCTAssertEqual(model.lastHelloAt, sentAt)
+        XCTAssertEqual(model.activities.first?.kind, .hello)
     }
 
-    @Test
-    func applyingSnapshotSupportsMultipleWindows() {
+    @MainActor
+    func testApplyingSnapshotSupportsMultipleWindows() {
         let model = CodexKickoffModel.loading()
         let checkedAt = Date(timeIntervalSince1970: 3_000)
         let windows = [
@@ -48,7 +47,7 @@ struct CodexKickoffModelTests {
 
         model.apply(windows: windows, checkedAt: checkedAt)
 
-        #expect(model.quotaWindows == windows)
-        #expect(model.lastCheckedAt == checkedAt)
+        XCTAssertEqual(model.quotaWindows, windows)
+        XCTAssertEqual(model.lastCheckedAt, checkedAt)
     }
 }

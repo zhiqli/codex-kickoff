@@ -89,6 +89,19 @@ public struct CodexKickoffPanel: View {
 
     private var actionSection: some View {
         VStack(spacing: 7) {
+            if let sentAt = model.lastHelloAt {
+                (Text("Last hello ") + Text(sentAt, style: .relative) + Text(" ago"))
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if model.monitorState == .attention, let warning = model.activities.first(where: { $0.kind == .warning }) {
+                Text(warning.detail)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             MenuActionRow(
                 title: model.isRefreshing ? "Refreshing…" : "Refresh",
                 systemImage: "arrow.clockwise",
@@ -101,7 +114,7 @@ public struct CodexKickoffPanel: View {
                 title: model.isSendingHello ? "Sending…" : "Send hello now",
                 systemImage: "paperplane",
                 shortcut: nil,
-                disabled: model.isSendingHello,
+                disabled: model.isSendingHello || model.isRefreshing,
                 action: onSendHello
             )
             Divider()

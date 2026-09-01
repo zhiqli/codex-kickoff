@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.4 - 2026-09-01
+
+### Fixes
+
+- Require a completed non-interactive Codex turn with positive token usage before recording a successful kickoff.
+- Verify the refreshed quota window with two account reads while avoiding duplicate hello requests when verification is delayed.
+- Remove inherited development sandbox and API-key variables from the background request so it uses the signed-in ChatGPT account.
+
+## 0.4.3 - 2026-08-31
+
+### Fixes
+
+- Reconnect and check missed resets after system wake or network recovery.
+- Bound account RPC and hello subprocess waits; handle server exit, EOF, and cancellation.
+- Retry failures even after a failed startup, keeping pending reset events until successful delivery.
+- Read account state after successful hello without recursively blocking on the refresh flag.
+- Avoid cancelling a reset task while it is processing a request, and avoid rapid polling of expired timestamps.
+- Persist diagnostic logs and the last successful check time; show the last hello and recent errors in the menu.
+- Use XCTest so the full test suite runs with the project's Swift 5.9 toolchain.
+
 ## 0.4.2 - 2026-08-29
 
 ### Features

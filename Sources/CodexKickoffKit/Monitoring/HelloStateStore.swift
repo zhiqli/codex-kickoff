@@ -5,17 +5,20 @@ public struct PersistedHelloState: Codable, Equatable, Sendable {
     public var notifiedTokens: Set<String>
     public var pendingEvents: [ResetEvent]
     public var lastHelloAt: Date?
+    public var lastCheckedAt: Date?
 
     public init(
         windows: [QuotaWindow] = [],
         notifiedTokens: Set<String> = [],
         pendingEvents: [ResetEvent] = [],
-        lastHelloAt: Date? = nil
+        lastHelloAt: Date? = nil,
+        lastCheckedAt: Date? = nil
     ) {
         self.windows = windows
         self.notifiedTokens = notifiedTokens
         self.pendingEvents = pendingEvents
         self.lastHelloAt = lastHelloAt
+        self.lastCheckedAt = lastCheckedAt
     }
 }
 

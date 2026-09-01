@@ -5,6 +5,7 @@ public enum AppServerError: Error, LocalizedError, Sendable {
     case invalidResponse
     case rpc(code: Int, message: String)
     case stopped
+    case timedOut
 
     public var errorDescription: String? {
         switch self {
@@ -12,11 +13,19 @@ public enum AppServerError: Error, LocalizedError, Sendable {
         case .invalidResponse: "Codex returned an invalid response"
         case let .rpc(code, message): "Codex RPC \(code): \(message)"
         case .stopped: "Codex App Server stopped"
+        case .timedOut: "Codex App Server timed out; reconnecting automatically"
         }
     }
 }
 
-public actor AppServerClient {
+public protocol CodexServer: Sendable {
+    func start() async throws
+    func stop() async
+    func readRateLimits() async throws -> RateLimitsResponse
+    func onNotification(_ handler: @escaping @Sendable (String) -> Void) async
+}
+
+public actor AppServerClient: CodexServer {
     public typealias NotificationHandler = @Sendable (String) -> Void
 
     private var process: Process?
@@ -25,21 +34,41 @@ public actor AppServerClient {
     private var nextRequestId = 1
     private let pending = PendingRequests()
     private var notificationHandler: NotificationHandler?
+    private var timeouts: [Int: Task<Void, Never>] = [:]
+    private var generation = UUID()
+    private let requestTimeout: Duration
+    private let binaryPath: String?
+    private let arguments: [String]
 
-    public init() {}
+    public init(requestTimeout: Duration = .seconds(30), binaryPath: String? = nil,
+                arguments: [String] = ["app-server", "--stdio"]) {
+        self.requestTimeout = requestTimeout
+        self.binaryPath = binaryPath
+        self.arguments = arguments
+    }
 
     /// Starts a stdio App Server and performs the required initialization handshake.
     ///
     /// Example: `try await client.start()`
     public func start() async throws {
-        guard process == nil else { return }
-        guard let binary = CodexBinaryLocator.locate() else { throw AppServerError.unavailable }
+        if process?.isRunning == true { return }
+        stop()
+        guard let binary = binaryPath ?? CodexBinaryLocator.locate() else { throw AppServerError.unavailable }
         let launched = try launch(binary: binary)
         process = launched.process
         input = launched.input
-        beginReading(from: launched.output)
-        let _: EmptyResult = try await request(method: "initialize", params: initializeParams)
-        try sendNotification(method: "initialized", params: EmptyParams())
+        let currentGeneration = generation
+        launched.process.terminationHandler = { [weak self] _ in
+            Task { [weak self] in await self?.connectionFailed(AppServerError.stopped, generation: currentGeneration) }
+        }
+        beginReading(from: launched.output, generation: currentGeneration)
+        do {
+            let _: EmptyResult = try await request(method: "initialize", params: initializeParams)
+            try sendNotification(method: "initialized", params: EmptyParams())
+        } catch {
+            connectionFailed(error, generation: currentGeneration)
+            throw error
+        }
     }
 
     /// Installs a callback for server-side account update notifications.
@@ -60,47 +89,52 @@ public actor AppServerClient {
     ///
     /// Example: `await client.stop()`
     public func stop() {
+        generation = UUID()
         readerTask?.cancel()
-        process?.terminate()
+        readerTask = nil
+        if let process { BoundedProcess.terminate(process) }
         process = nil
+        try? input?.close()
         input = nil
         failPending(with: AppServerError.stopped)
     }
 
     private var initializeParams: InitializeParams {
-        InitializeParams(clientInfo: .init(name: "codex_kickoff", version: "0.4.2"))
+        InitializeParams(clientInfo: .init(name: "codex_kickoff", version: "0.4.4"))
     }
 
     private func launch(binary: String) throws -> LaunchedServer {
         let process = Process()
         let inputPipe = Pipe()
         let outputPipe = Pipe()
-        let errorPipe = Pipe()
         process.executableURL = URL(fileURLWithPath: binary)
-        process.arguments = ["app-server", "--stdio"]
+        process.arguments = arguments
         process.standardInput = inputPipe
         process.standardOutput = outputPipe
-        process.standardError = errorPipe
-        errorPipe.fileHandleForReading.readabilityHandler = { handle in _ = handle.availableData }
+        process.standardError = FileHandle.nullDevice
         try process.run()
         return LaunchedServer(process: process, input: inputPipe.fileHandleForWriting, output: outputPipe.fileHandleForReading)
     }
 
-    private func beginReading(from output: FileHandle) {
+    private func beginReading(from output: FileHandle, generation: UUID) {
         readerTask = Task { [weak self] in
             do {
                 for try await line in output.bytes.lines {
-                    await self?.receive(Data(line.utf8))
+                    await self?.receive(Data(line.utf8), generation: generation)
                 }
+                await self?.connectionFailed(AppServerError.stopped, generation: generation)
             } catch {
-                await self?.failPending(with: error)
+                await self?.connectionFailed(error, generation: generation)
             }
+            try? output.close()
         }
     }
 
-    private func receive(_ data: Data) {
+    private func receive(_ data: Data, generation: UUID) {
+        guard generation == self.generation else { return }
         guard let envelope = try? JSONDecoder().decode(IncomingEnvelope.self, from: data) else { return }
         if let id = envelope.id, let continuation = pending.remove(id: id) {
+            timeouts.removeValue(forKey: id)?.cancel()
             continuation.resume(returning: data)
             return
         }
@@ -119,14 +153,42 @@ public actor AppServerClient {
     }
 
     private func awaitResponse(id: Int, payload: Data) async throws -> Data {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
-            pending.insert(continuation, id: id)
-            do {
-                try writeLine(payload)
-            } catch {
-                pending.remove(id: id)?.resume(throwing: error)
+        try Task.checkCancellation()
+        let currentGeneration = generation
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
+                registerRequest(id: id, payload: payload, generation: currentGeneration, continuation: continuation)
             }
+        } onCancel: {
+            Task { await self.cancelRequest(id: id) }
         }
+    }
+
+    private func registerRequest(id: Int, payload: Data, generation: UUID,
+                                 continuation: CheckedContinuation<Data, Error>) {
+        pending.insert(continuation, id: id)
+        timeouts[id] = Task { [weak self, requestTimeout] in
+            do { try await Task.sleep(for: requestTimeout) } catch { return }
+            await self?.connectionFailed(AppServerError.timedOut, generation: generation)
+        }
+        do {
+            try writeLine(payload)
+        } catch {
+            timeouts.removeValue(forKey: id)?.cancel()
+            pending.remove(id: id)?.resume(throwing: error)
+        }
+    }
+
+    private func cancelRequest(id: Int) {
+        timeouts.removeValue(forKey: id)?.cancel()
+        pending.remove(id: id)?.resume(throwing: CancellationError())
+    }
+
+    private func connectionFailed(_ error: Error, generation: UUID) {
+        guard generation == self.generation else { return }
+        // Resume with the original cause before invalidating the connection.
+        failPending(with: error)
+        stop()
     }
 
     private func sendNotification<Params: Encodable>(method: String, params: Params) throws {
@@ -149,6 +211,8 @@ public actor AppServerClient {
     }
 
     private func failPending(with error: Error) {
+        timeouts.values.forEach { $0.cancel() }
+        timeouts.removeAll()
         let continuations = pending.removeAll()
         continuations.forEach { $0.resume(throwing: error) }
     }
