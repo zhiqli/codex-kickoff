@@ -100,7 +100,7 @@ public actor AppServerClient: CodexServer {
     }
 
     private var initializeParams: InitializeParams {
-        InitializeParams(clientInfo: .init(name: "codex_kickoff", version: "0.4.4"))
+        InitializeParams(clientInfo: .init(name: "codex_kickoff", version: "0.4.5"))
     }
 
     private func launch(binary: String) throws -> LaunchedServer {

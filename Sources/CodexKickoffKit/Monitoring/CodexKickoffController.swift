@@ -10,6 +10,7 @@ public final class CodexKickoffController {
     private let retryDelays: [Duration]
     private let checkInterval: Duration
     private let verificationDelay: Duration
+    private let maximumHelloAttempts = 6
     private var state: PersistedHelloState
     private var periodicTask: Task<Void, Never>?
     private var resetTask: Task<Void, Never>?
@@ -38,7 +39,9 @@ public final class CodexKickoffController {
         self.retryDelays = retryDelays.isEmpty ? [.seconds(10)] : retryDelays
         self.checkInterval = checkInterval
         self.verificationDelay = verificationDelay
-        self.state = resolvedStore.load()
+        var restoredState = resolvedStore.load()
+        restoredState.helloAttempts = restoredState.helloAttempts ?? [:]
+        self.state = restoredState
     }
 
     /// Starts account monitoring, notification handling, and scheduled refreshes.
@@ -47,7 +50,7 @@ public final class CodexKickoffController {
     public func start() async {
         guard !started else { return }
         started = true
-        log.record("monitor_started", detail: "version=0.4.4")
+        log.record("monitor_started", detail: "version=0.4.5")
         restoreState()
         await installNotificationHandler()
         // Keep the watchdog alive even if the very first connection fails.
@@ -88,8 +91,14 @@ public final class CodexKickoffController {
             guard started else { return }
             apply(response: response, checkedAt: .now)
             if !state.pendingEvents.isEmpty {
-                model.recordReset(state.pendingEvents.map(\.windowTitle), at: .now)
-                guard await executeHello(events: state.pendingEvents, baseline: state.windows) else { return }
+                let events = state.pendingEvents
+                model.recordReset(events.map(\.windowTitle), at: .now)
+                if windowsAreActive(for: events, in: state.windows) {
+                    completeHello(events: events, at: .now)
+                    log.record("hello_already_verified", detail: "events=\(events.count)")
+                } else {
+                    guard await executeHello(events: events, baseline: state.windows) else { return }
+                }
             }
             failures = 0
             if !state.pendingEvents.isEmpty { scheduleRetry() }
@@ -175,14 +184,25 @@ public final class CodexKickoffController {
 
     private func executeHello(events: [ResetEvent], baseline: [QuotaWindow]) async -> Bool {
         guard !model.isSendingHello else { return false }
+        let attempt = nextAttempt(for: events)
+        guard events.isEmpty || attempt <= maximumHelloAttempts else {
+            recordFailure(KickoffVerificationError.attemptsExhausted, operation: "hello")
+            scheduleRetry()
+            return false
+        }
         model.isSendingHello = true
         defer { model.isSendingHello = false }
-        log.record("hello_started", detail: "events=\(events.count)")
+        if !events.isEmpty {
+            for event in events { state.helloAttempts?[event.token] = attempt }
+            store.save(state)
+        }
+        log.record("hello_started", detail: "events=\(events.count) attempt=\(attempt)")
         do {
             let receipt = try await executor.sendHello()
+            log.record("hello_completed", detail: "tokens=\(receipt.totalTokens)")
+            try await verifyKickoff(events: events, baseline: baseline)
             completeHello(events: events, at: .now)
-            log.record("hello_succeeded", detail: "tokens=\(receipt.totalTokens)")
-            await verifyKickoff(events: events, baseline: baseline)
+            log.record("hello_succeeded", detail: "attempt=\(attempt)")
             return true
         } catch {
             recordFailure(error, operation: "hello")
@@ -191,51 +211,44 @@ public final class CodexKickoffController {
         }
     }
 
-    private func verifyKickoff(events: [ResetEvent], baseline: [QuotaWindow]) async {
-        do {
-            let first = RateLimitTranslator.windows(from: try await client.readRateLimits())
-            try await Task.sleep(for: verificationDelay)
-            let secondResponse = try await client.readRateLimits()
-            let second = RateLimitTranslator.windows(from: secondResponse)
-            guard kickoffIsVisible(events: events, baseline: baseline, first: first, second: second) else {
-                throw KickoffVerificationError.notAnchored
-            }
-            guard started else { return }
-            apply(response: secondResponse, checkedAt: .now)
-            log.record("hello_verified", detail: "windows=\(second.count)")
-        } catch is CancellationError {
-            return
-        } catch {
-            // The completed turn and positive token usage prove delivery. A rate-limit read
-            // may lag or disconnect, so retry monitoring without sending another hello.
-            needsReconnect = true
-            recordFailure(error, operation: "verification")
-            scheduleRetry()
+    private func verifyKickoff(events: [ResetEvent], baseline: [QuotaWindow]) async throws {
+        _ = try await client.readRateLimits()
+        try await Task.sleep(for: verificationDelay)
+        let response = try await client.readRateLimits()
+        let windows = RateLimitTranslator.windows(from: response)
+        guard started else { throw CancellationError() }
+        apply(response: response, checkedAt: .now)
+        guard kickoffIsVisible(events: events, baseline: baseline, windows: windows) else {
+            throw KickoffVerificationError.notAnchored
         }
+        log.record("hello_verified", detail: "windows=\(windows.count)")
     }
 
     private func kickoffIsVisible(
         events: [ResetEvent],
         baseline: [QuotaWindow],
-        first: [QuotaWindow],
-        second: [QuotaWindow]
+        windows: [QuotaWindow]
     ) -> Bool {
         let titles = Set(events.map(\.windowTitle))
         let targets = titles.isEmpty
-            ? second.filter { $0.windowDurationMinutes == 300 }
-            : second.filter { titles.contains($0.title) }
+            ? windows.filter { $0.windowDurationMinutes == 300 }
+            : windows.filter { titles.contains($0.title) }
         guard !targets.isEmpty else { return false }
-        let now = Date.now
         return targets.allSatisfy { window in
-            let earlier = first.first { $0.id == window.id }
             let previous = baseline.first { $0.id == window.id }
-            let stableReset = earlier?.resetToken == window.resetToken
-            let usageVisible = window.usedPercent > 0 || window.usedPercent > (previous?.usedPercent ?? 0)
-            let durationMinutes = window.windowDurationMinutes ?? 300
-            let maximumReset = now.addingTimeInterval(TimeInterval(durationMinutes * 60 + 900))
-            let plausibleReset = window.resetsAt.map { $0 > now.addingTimeInterval(-60) && $0 <= maximumReset } ?? false
-            return plausibleReset && (stableReset || usageVisible)
+            return window.usedPercent > 0 || window.usedPercent > (previous?.usedPercent ?? 0)
         }
+    }
+
+    private func windowsAreActive(for events: [ResetEvent], in windows: [QuotaWindow]) -> Bool {
+        let titles = Set(events.map(\.windowTitle))
+        let targets = windows.filter { titles.contains($0.title) }
+        return !targets.isEmpty && targets.allSatisfy { $0.usedPercent > 0 }
+    }
+
+    private func nextAttempt(for events: [ResetEvent]) -> Int {
+        let attempts = state.helloAttempts ?? [:]
+        return (events.compactMap { attempts[$0.token] }.max() ?? 0) + 1
     }
 
     private func recordFailure(_ error: Error, operation: String) {
@@ -252,6 +265,7 @@ public final class CodexKickoffController {
         case HelloExecutionError.incomplete: cause = "incomplete"
         case HelloExecutionError.noUsage: cause = "no_usage"
         case KickoffVerificationError.notAnchored: cause = "not_anchored"
+        case KickoffVerificationError.attemptsExhausted: cause = "attempts_exhausted"
         default: cause = "\(type(of: error))"
         }
         log.record("\(operation)_failed", detail: "cause=\(cause)")
@@ -273,6 +287,7 @@ public final class CodexKickoffController {
 
     private func completeHello(events: [ResetEvent], at date: Date) {
         state.notifiedTokens.formUnion(events.map(\.token))
+        for event in events { state.helloAttempts?.removeValue(forKey: event.token) }
         state.pendingEvents.removeAll { event in events.contains(where: { $0.token == event.token }) }
         state.lastHelloAt = date
         pruneNotifiedTokens()
@@ -318,8 +333,14 @@ public final class CodexKickoffController {
 
 private enum KickoffVerificationError: Error, LocalizedError {
     case notAnchored
+    case attemptsExhausted
 
     var errorDescription: String? {
-        "Codex completed, but the quota window could not yet be verified; monitoring will retry"
+        switch self {
+        case .notAnchored:
+            "Codex completed, but usage is still below the visible quota threshold; retrying automatically"
+        case .attemptsExhausted:
+            "The quota window is still inactive after six attempts; waiting for visible account usage"
+        }
     }
 }

@@ -125,6 +125,23 @@ final class RecoveryTests: XCTestCase {
     }
 
     @MainActor
+    func testCompletedHelloRetriesUntilUsageIsVisible() async throws {
+        let fixture = Fixture()
+        defer { fixture.cleanup() }
+        fixture.store.save(PersistedHelloState(pendingEvents: [.init(token: "overdue", windowTitle: "5-hour")]))
+        fixture.recreateController()
+        await fixture.hello.suppressUsage(1)
+
+        await fixture.controller.start()
+
+        try await eventually { fixture.store.load().lastHelloAt != nil }
+        let calls = await fixture.hello.calls
+        XCTAssertEqual(calls, 2)
+        XCTAssertTrue(fixture.store.load().pendingEvents.isEmpty)
+        await fixture.controller.stop()
+    }
+
+    @MainActor
     func testStopCancelsScheduledRetry() async throws {
         let fixture = Fixture()
         defer { fixture.cleanup() }
@@ -167,13 +184,15 @@ private final class Fixture {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("CodexKickoffTests-\(UUID())")
     let suiteName = "CodexKickoffTests-\(UUID())"
     let model = CodexKickoffModel.loading()
-    let server = MockServer()
-    let hello = MockHello()
+    let server: MockServer
+    let hello: MockHello
     let defaults: UserDefaults
     let store: HelloStateStore
     var controller: CodexKickoffController!
 
     init() {
+        server = MockServer()
+        hello = MockHello(server: server)
         defaults = UserDefaults(suiteName: suiteName)!
         store = HelloStateStore(defaults: defaults)
         recreateController()
@@ -202,6 +221,23 @@ private actor MockServer: CodexServer {
     func failStarts(_ count: Int) { startFailures = count }
     func failReadNumber(_ number: Int) { badRead = number }
     func setResponse(_ response: RateLimitsResponse) { value = response }
+    func setUsedPercent(_ usedPercent: Int) {
+        let snapshot = value.rateLimits
+        guard let primary = snapshot.primary else { return }
+        value = RateLimitsResponse(
+            rateLimits: RateLimitSnapshotPayload(
+                limitId: snapshot.limitId,
+                limitName: snapshot.limitName,
+                primary: RateLimitWindowPayload(
+                    usedPercent: usedPercent,
+                    windowDurationMins: primary.windowDurationMins,
+                    resetsAt: primary.resetsAt
+                ),
+                secondary: snapshot.secondary
+            ),
+            rateLimitsByLimitId: value.rateLimitsByLimitId
+        )
+    }
     func setReadDelay(_ delay: Duration) { readDelay = delay }
     func start() async throws {
         starts += 1
@@ -218,13 +254,22 @@ private actor MockServer: CodexServer {
 }
 
 private actor MockHello: HelloSending {
+    private let server: MockServer
     var calls = 0
     private var failures = 0
+    private var hiddenUsage = 0
+    init(server: MockServer) { self.server = server }
     func fail(_ count: Int) { failures = count }
+    func suppressUsage(_ count: Int) { hiddenUsage = count }
     func sendHello() async throws -> HelloExecutionReceipt {
         try Task.checkCancellation()
         calls += 1
         if failures > 0 { failures -= 1; throw HelloExecutionError.timedOut }
+        if hiddenUsage > 0 {
+            hiddenUsage -= 1
+        } else {
+            await server.setUsedPercent(1)
+        }
         return HelloExecutionReceipt(inputTokens: 100, outputTokens: 2)
     }
 }

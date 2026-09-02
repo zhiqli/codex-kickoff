@@ -62,6 +62,7 @@ final class CodexMonitoringTests: XCTestCase {
         XCTAssertTrue(arguments.contains("--ephemeral"))
         XCTAssertTrue(arguments.contains("--json"))
         XCTAssertTrue(arguments.contains("read-only"))
+        XCTAssertEqual(arguments[arguments.firstIndex(of: "--model")! + 1], "gpt-5.6-sol")
         XCTAssertFalse(arguments.contains("--dangerously-bypass-approvals-and-sandbox"))
     }
 

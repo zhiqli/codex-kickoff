@@ -36,7 +36,7 @@ open "build/Codex Kickoff.app"
 zsh scripts/build-release.sh
 ```
 
-构建产物为 `dist/Codex-Kickoff-0.4.4-arm64.dmg`。更新前请先退出旧版，再将 **Codex Kickoff** 拖入“应用程序”文件夹，并从该文件夹启动。本地构建使用临时签名，未经 Apple 公证。
+构建产物为 `dist/Codex-Kickoff-0.4.5-arm64.dmg`。更新前请先退出旧版，再将 **Codex Kickoff** 拖入“应用程序”文件夹，并从该文件夹启动。本地构建使用临时签名，未经 Apple 公证。
 
 ## 休眠、恢复与诊断
 

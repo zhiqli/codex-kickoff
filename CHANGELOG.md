@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.5 - 2026-09-02
+
+### Fixes
+
+- Keep reset events pending until the monitored window reports visible usage instead of accepting a completed request alone.
+- Retry low-usage kickoff requests with persisted attempt counts and a six-attempt safety limit.
+- Pin automatic kickoff requests to `gpt-5.6-sol`, matching the monitored Codex quota bucket.
+- Recognize a window activated by another Codex client without sending a duplicate request.
+
 ## 0.4.4 - 2026-09-01
 
 ### Fixes

@@ -74,6 +74,7 @@ public actor HelloExecutor: HelloSending {
         [
             "exec", "--json", "--ephemeral", "--skip-git-repo-check",
             "--ignore-user-config", "--ignore-rules",
+            "--model", "gpt-5.6-sol",
             "--sandbox", "read-only", "-C", workingDirectory,
             "Reply with exactly \"hello\". Do not use tools.",
         ]

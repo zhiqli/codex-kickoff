@@ -36,7 +36,7 @@ open "build/Codex Kickoff.app"
 zsh scripts/build-release.sh
 ```
 
-The output is `dist/Codex-Kickoff-0.4.4-arm64.dmg`. Quit the old version before installing, then drag **Codex Kickoff** into Applications and launch it there. Local builds use an ad-hoc signature and are not Apple-notarized.
+The output is `dist/Codex-Kickoff-0.4.5-arm64.dmg`. Quit the old version before installing, then drag **Codex Kickoff** into Applications and launch it there. Local builds use an ad-hoc signature and are not Apple-notarized.
 
 ## Sleep, recovery, and diagnostics
 
